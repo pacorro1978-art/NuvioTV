@@ -23,6 +23,9 @@ import com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator
 import com.nuvio.tv.core.tracking.buildTrackingMediaReference
 import com.nuvio.tv.core.util.parseRuntimeMinutes
 import com.nuvio.tv.core.streams.StreamBadgePresentation
+import com.nuvio.tv.core.tmdb.TmdbMetadataService
+import com.nuvio.tv.core.tmdb.TmdbService
+import com.nuvio.tv.data.local.TmdbSettingsDataStore
 import com.nuvio.tv.core.streams.YouTubeStreamResolver
 import com.nuvio.tv.data.local.PlayerPreference
 import com.nuvio.tv.data.local.PlayerSettings
@@ -88,6 +91,9 @@ class StreamScreenViewModel @Inject constructor(
     private val addonRepository: AddonRepository,
     private val pluginManager: PluginManager,
     private val metaRepository: MetaRepository,
+    private val tmdbMetadataService: TmdbMetadataService,
+    private val tmdbService: TmdbService,
+    private val tmdbSettingsDataStore: TmdbSettingsDataStore,
     private val playerSettingsDataStore: PlayerSettingsDataStore,
     private val streamLinkCacheDataStore: StreamLinkCacheDataStore,
     private val streamBadgePresentation: StreamBadgePresentation,
@@ -132,6 +138,8 @@ class StreamScreenViewModel @Inject constructor(
     private var streamBadgePresentationRequestId = 0L
     private var badgedAddonNames: Set<String> = emptySet()
     private var playbackMetaVideos: List<Video>? = null
+    @Volatile
+    private var playbackMetaBadgeCandidates: List<String> = emptyList()
 
     private val embeddedStreamGroupName: String by lazy {
         context.getString(R.string.stream_embedded_group)
@@ -257,8 +265,10 @@ class StreamScreenViewModel @Inject constructor(
                 for (chunk in chunks) {
                     ensureActive()
                     val chunkGroup = AddonStreams(addonName = "", addonLogo = null, streams = chunk)
-                    val badgedChunk = streamBadgePresentation.apply(listOf(chunkGroup))
-                        .firstOrNull()?.streams ?: chunk
+                    val badgedChunk = streamBadgePresentation.apply(
+                        listOf(chunkGroup),
+                        playbackMetaBadgeCandidates
+                    ).firstOrNull()?.streams ?: chunk
                     ensureActive()
                     val badgedByKey = badgedChunk.associateBy { it.badgeMergeKey() }
                     updateUiStateIfChanged { state ->
@@ -1283,10 +1293,53 @@ class StreamScreenViewModel @Inject constructor(
         if (metaId.isBlank() || contentType.isBlank()) return
 
         viewModelScope.launch {
+            // Resolve TMDB networks independently from add-on metadata. Some add-ons
+            // provide streams but no Meta response; that must not prevent platform badges.
+            val tmdbSettings = tmdbSettingsDataStore.settings.first()
+            val platformCandidates = if (tmdbSettings.enabled && tmdbSettings.useNetworks) {
+                // Reuse the app's canonical ID resolver: it supports tmdb:123,
+                // plain numeric TMDB IDs, movie:/series: prefixes, and IMDb IDs
+                // with Stremio season/episode suffixes.
+                val tmdbId = tmdbService.ensureTmdbId(
+                    videoId = metaId,
+                    mediaType = contentType
+                )?.toIntOrNull()
+                if (tmdbId == null) {
+                    Log.w(TAG, "No TMDB id available for platform badges: id=$metaId type=$contentType")
+                    emptyList()
+                } else {
+                    try {
+                        val networks = tmdbMetadataService.fetchEnrichment(
+                            tmdbId = tmdbId.toString(),
+                            contentType = com.nuvio.tv.domain.model.ContentType.fromString(contentType),
+                            language = tmdbSettings.language
+                        )?.networks.orEmpty()
+                        Log.d(TAG, "TMDB platform badge candidates for $metaId: ${networks.map { it.name }}")
+                        networks.mapNotNull { it.name.trim().takeIf(String::isNotBlank) }.distinct()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Log.w(TAG, "Unable to load TMDB networks for platform badges: ${error.message}", error)
+                        emptyList()
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            if (platformCandidates != playbackMetaBadgeCandidates) {
+                playbackMetaBadgeCandidates = platformCandidates
+                streamBadgePresentationJob?.cancel()
+                streamBadgePresentationJob = null
+                badgedAddonNames = emptySet()
+                scheduleStreamBadgePresentation(_uiState.value.addonStreams)
+            }
+
             val result = metaRepository.getMetaFromAllAddons(type = contentType, id = metaId)
                 .first { it !is NetworkResult.Loading }
-
-            if (result !is NetworkResult.Success) return@launch
+            if (result !is NetworkResult.Success) {
+                Log.d(TAG, "No add-on metadata available for $metaId; TMDB platform badge lookup completed independently")
+                return@launch
+            }
 
             val meta = result.data
             playbackMetaVideos = meta.videos

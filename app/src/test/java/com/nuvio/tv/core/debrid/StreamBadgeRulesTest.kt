@@ -118,6 +118,36 @@ class StreamBadgeRulesTest {
     }
 
     @Test
+    fun `matches platform badge from additional title metadata`() {
+        val stream = directDebridStream()
+        val filters = StreamBadgeMatcher.compile(
+            StreamBadgeRules(
+                imports = listOf(
+                    StreamBadgeImport(
+                        sourceUrl = "https://example.com/badges.json",
+                        filters = listOf(
+                            StreamBadgeFilter(
+                                name = "PRIME VIDEO",
+                                pattern = "(?i)\\b(?:amzn|amazon|prime[\\s._-]?video|prime)\\b",
+                                imageURL = "https://cdn/prime.png"
+                            )
+                        )
+                    )
+                )
+            )
+        )
+
+        val badges = StreamBadgeMatcher.matchedBadgesPooled(
+            stream = stream,
+            filters = filters,
+            pool = hashMapOf(),
+            additionalCandidates = listOf("Amazon Prime Video")
+        )
+
+        assertEquals(listOf("PRIME VIDEO"), badges.map { it.name })
+    }
+
+    @Test
     fun `formatter exposes matched badges and badge variables`() {
         val formatter = DebridStreamFormatter(DebridStreamTemplateEngine())
         val rules = StreamBadgeRules(
