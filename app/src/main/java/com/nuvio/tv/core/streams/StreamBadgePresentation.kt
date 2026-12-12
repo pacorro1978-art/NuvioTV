@@ -21,9 +21,12 @@ class StreamBadgePresentation @Inject constructor(
 
     private val badgeInstancePool = AtomicReference<HashMap<String, StreamBadge>>(HashMap(64))
 
-    suspend fun apply(groups: List<AddonStreams>): List<AddonStreams> {
+    suspend fun apply(
+        groups: List<AddonStreams>,
+        additionalCandidates: List<String> = emptyList()
+    ): List<AddonStreams> {
         return withContext(Dispatchers.Default) {
-            apply(groups, dataStore.settings.first().rules)
+            apply(groups, dataStore.settings.first().rules, additionalCandidates)
         }
     }
 
@@ -32,14 +35,20 @@ class StreamBadgePresentation @Inject constructor(
             getBadgeFilters(dataStore.settings.first().rules).isNotEmpty()
         }
 
-    fun apply(groups: List<AddonStreams>, rules: StreamBadgeRules): List<AddonStreams> {
+    fun apply(
+        groups: List<AddonStreams>,
+        rules: StreamBadgeRules,
+        additionalCandidates: List<String> = emptyList()
+    ): List<AddonStreams> {
         val filters = getBadgeFilters(rules)
         if (filters.isEmpty()) return groups
         val pool = badgeInstancePool.get()
         return groups.map { group ->
             group.copy(
                 streams = group.streams.map { stream ->
-                    val matchedBadges = StreamBadgeMatcher.matchedBadgesPooled(stream, filters, pool)
+                    val matchedBadges = StreamBadgeMatcher.matchedBadgesPooled(
+                        stream, filters, pool, additionalCandidates
+                    )
                     if (matchedBadges.isEmpty()) {
                         stream
                     } else {
