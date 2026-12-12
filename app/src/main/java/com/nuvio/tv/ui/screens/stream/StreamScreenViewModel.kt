@@ -1315,7 +1315,7 @@ class StreamScreenViewModel @Inject constructor(
                 if (tmdbId == null) {
                     emptyList()
                 } else {
-                    runCatching {
+                    try {
                         tmdbMetadataService.fetchEnrichment(
                             tmdbId = tmdbId.toString(),
                             contentType = com.nuvio.tv.domain.model.ContentType.fromString(contentType),
@@ -1323,7 +1323,9 @@ class StreamScreenViewModel @Inject constructor(
                         )?.networks.orEmpty()
                             .mapNotNull { it.name.trim().takeIf(String::isNotBlank) }
                             .distinct()
-                    }.getOrElse { error ->
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
                         Log.w(TAG, "Unable to load TMDB networks for platform badges: ${error.message}")
                         emptyList()
                     }
