@@ -316,10 +316,14 @@ internal object StreamBadgeMatcher {
     fun matchedBadgesPooled(
         stream: Stream,
         filters: List<CompiledStreamBadgeFilter>,
-        pool: HashMap<String, StreamBadge>
+        pool: HashMap<String, StreamBadge>,
+        additionalCandidates: List<String> = emptyList()
     ): List<StreamBadge> {
         if (filters.isEmpty()) return emptyList()
-        val candidates = badgeMatchCandidates(stream)
+        val candidates = (badgeMatchCandidates(stream) + additionalCandidates)
+            .map { it.replace(WHITESPACE_PATTERN, " ").trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
         if (candidates.isEmpty()) return emptyList()
 
         // Fast path: collect matches without allocating a map when possible.
