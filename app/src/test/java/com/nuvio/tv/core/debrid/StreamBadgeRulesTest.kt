@@ -141,7 +141,7 @@ class StreamBadgeRulesTest {
             stream = stream,
             filters = filters,
             pool = hashMapOf(),
-            additionalCandidates = listOf("Amazon")
+            additionalCandidates = listOf("Amazon Prime Video")
         )
 
         assertEquals(listOf("PRIME VIDEO"), badges.map { it.name })
