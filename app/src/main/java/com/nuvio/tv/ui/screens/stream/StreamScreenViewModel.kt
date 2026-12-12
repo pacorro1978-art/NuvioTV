@@ -1297,13 +1297,13 @@ class StreamScreenViewModel @Inject constructor(
             // provide streams but no Meta response; that must not prevent platform badges.
             val tmdbSettings = tmdbSettingsDataStore.settings.first()
             val platformCandidates = if (tmdbSettings.enabled && tmdbSettings.useNetworks) {
-                val explicitTmdbId = metaId
-                    .takeIf { it.startsWith("tmdb:", ignoreCase = true) }
-                    ?.substringAfter(':')
-                    ?.substringBefore(':')
-                    ?.toIntOrNull()
-                val imdbId = metaId.substringBefore(':').takeIf { it.startsWith("tt", ignoreCase = true) }
-                val tmdbId = explicitTmdbId ?: imdbId?.let { tmdbService.imdbToTmdb(it, contentType) }
+                // Reuse the app's canonical ID resolver: it supports tmdb:123,
+                // plain numeric TMDB IDs, movie:/series: prefixes, and IMDb IDs
+                // with Stremio season/episode suffixes.
+                val tmdbId = tmdbService.ensureTmdbId(
+                    videoId = metaId,
+                    mediaType = contentType
+                )?.toIntOrNull()
                 if (tmdbId == null) {
                     Log.w(TAG, "No TMDB id available for platform badges: id=$metaId type=$contentType")
                     emptyList()
