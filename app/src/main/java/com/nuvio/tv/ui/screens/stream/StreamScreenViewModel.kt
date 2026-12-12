@@ -132,6 +132,8 @@ class StreamScreenViewModel @Inject constructor(
     private var streamBadgePresentationRequestId = 0L
     private var badgedAddonNames: Set<String> = emptySet()
     private var playbackMetaVideos: List<Video>? = null
+    @Volatile
+    private var playbackMetaBadgeCandidates: List<String> = emptyList()
 
     private val embeddedStreamGroupName: String by lazy {
         context.getString(R.string.stream_embedded_group)
@@ -257,8 +259,10 @@ class StreamScreenViewModel @Inject constructor(
                 for (chunk in chunks) {
                     ensureActive()
                     val chunkGroup = AddonStreams(addonName = "", addonLogo = null, streams = chunk)
-                    val badgedChunk = streamBadgePresentation.apply(listOf(chunkGroup))
-                        .firstOrNull()?.streams ?: chunk
+                    val badgedChunk = streamBadgePresentation.apply(
+                        listOf(chunkGroup),
+                        playbackMetaBadgeCandidates
+                    ).firstOrNull()?.streams ?: chunk
                     ensureActive()
                     val badgedByKey = badgedChunk.associateBy { it.badgeMergeKey() }
                     updateUiStateIfChanged { state ->
@@ -1290,6 +1294,16 @@ class StreamScreenViewModel @Inject constructor(
 
             val meta = result.data
             playbackMetaVideos = meta.videos
+            val platformCandidates = meta.networks
+                .mapNotNull { it.name.trim().takeIf(String::isNotBlank) }
+                .distinct()
+            if (platformCandidates != playbackMetaBadgeCandidates) {
+                playbackMetaBadgeCandidates = platformCandidates
+                // Streams may have been matched before metadata arrived. Re-run badge
+                // presentation so network-based platform filters can be applied too.
+                badgedAddonNames = emptySet()
+                scheduleStreamBadgePresentation(_uiState.value.addonStreams)
+            }
             if (!requiresMetadataLookup) return@launch
             val metaGenres = meta.genres.takeIf { it.isNotEmpty() }
                 ?.joinToString(" • ") { localizedGenreLabel(context, it) }
