@@ -1293,15 +1293,8 @@ class StreamScreenViewModel @Inject constructor(
         if (metaId.isBlank() || contentType.isBlank()) return
 
         viewModelScope.launch {
-            val result = metaRepository.getMetaFromAllAddons(type = contentType, id = metaId)
-                .first { it !is NetworkResult.Loading }
-
-            if (result !is NetworkResult.Success) return@launch
-
-            val meta = result.data
-            playbackMetaVideos = meta.videos
-            // Add-on Meta DTOs do not carry TMDB network data. Resolve the TMDB
-            // enrichment directly when network enrichment is enabled.
+            // Resolve TMDB networks independently from add-on metadata. Some add-ons
+            // provide streams but no Meta response; that must not prevent platform badges.
             val tmdbSettings = tmdbSettingsDataStore.settings.first()
             val platformCandidates = if (tmdbSettings.enabled && tmdbSettings.useNetworks) {
                 val explicitTmdbId = metaId
@@ -1309,25 +1302,24 @@ class StreamScreenViewModel @Inject constructor(
                     ?.substringAfter(':')
                     ?.substringBefore(':')
                     ?.toIntOrNull()
-                val tmdbId = explicitTmdbId ?: metaId
-                    .takeIf { it.startsWith("tt", ignoreCase = true) }
-                    ?.substringBefore(':')
-                    ?.let { tmdbService.imdbToTmdb(it, contentType) }
+                val imdbId = metaId.substringBefore(':').takeIf { it.startsWith("tt", ignoreCase = true) }
+                val tmdbId = explicitTmdbId ?: imdbId?.let { tmdbService.imdbToTmdb(it, contentType) }
                 if (tmdbId == null) {
+                    Log.w(TAG, "No TMDB id available for platform badges: id=$metaId type=$contentType")
                     emptyList()
                 } else {
                     try {
-                        tmdbMetadataService.fetchEnrichment(
+                        val networks = tmdbMetadataService.fetchEnrichment(
                             tmdbId = tmdbId.toString(),
                             contentType = com.nuvio.tv.domain.model.ContentType.fromString(contentType),
                             language = tmdbSettings.language
                         )?.networks.orEmpty()
-                            .mapNotNull { it.name.trim().takeIf(String::isNotBlank) }
-                            .distinct()
+                        Log.d(TAG, "TMDB platform badge candidates for $metaId: ${networks.map { it.name }}")
+                        networks.mapNotNull { it.name.trim().takeIf(String::isNotBlank) }.distinct()
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
-                        Log.w(TAG, "Unable to load TMDB networks for platform badges: ${error.message}")
+                        Log.w(TAG, "Unable to load TMDB networks for platform badges: ${error.message}", error)
                         emptyList()
                     }
                 }
@@ -1336,13 +1328,21 @@ class StreamScreenViewModel @Inject constructor(
             }
             if (platformCandidates != playbackMetaBadgeCandidates) {
                 playbackMetaBadgeCandidates = platformCandidates
-                // Streams may have been matched before metadata arrived. Re-run badge
-                // presentation so network-based platform filters can be applied too.
                 streamBadgePresentationJob?.cancel()
                 streamBadgePresentationJob = null
                 badgedAddonNames = emptySet()
                 scheduleStreamBadgePresentation(_uiState.value.addonStreams)
             }
+
+            val result = metaRepository.getMetaFromAllAddons(type = contentType, id = metaId)
+                .first { it !is NetworkResult.Loading }
+            if (result !is NetworkResult.Success) {
+                Log.d(TAG, "No add-on metadata available for $metaId; TMDB platform badge lookup completed independently")
+                return@launch
+            }
+
+            val meta = result.data
+            playbackMetaVideos = meta.videos
             if (!requiresMetadataLookup) return@launch
             val metaGenres = meta.genres.takeIf { it.isNotEmpty() }
                 ?.joinToString(" • ") { localizedGenreLabel(context, it) }
