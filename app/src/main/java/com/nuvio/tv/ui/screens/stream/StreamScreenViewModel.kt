@@ -1311,6 +1311,7 @@ class StreamScreenViewModel @Inject constructor(
                     ?.toIntOrNull()
                 val tmdbId = explicitTmdbId ?: metaId
                     .takeIf { it.startsWith("tt", ignoreCase = true) }
+                    ?.substringBefore(':')
                     ?.let { tmdbService.imdbToTmdb(it, contentType) }
                 if (tmdbId == null) {
                     emptyList()
