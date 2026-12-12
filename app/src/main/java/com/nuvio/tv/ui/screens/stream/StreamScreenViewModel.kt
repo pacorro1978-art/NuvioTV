@@ -23,6 +23,9 @@ import com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator
 import com.nuvio.tv.core.tracking.buildTrackingMediaReference
 import com.nuvio.tv.core.util.parseRuntimeMinutes
 import com.nuvio.tv.core.streams.StreamBadgePresentation
+import com.nuvio.tv.core.tmdb.TmdbMetadataService
+import com.nuvio.tv.core.tmdb.TmdbService
+import com.nuvio.tv.data.local.TmdbSettingsDataStore
 import com.nuvio.tv.core.streams.YouTubeStreamResolver
 import com.nuvio.tv.data.local.PlayerPreference
 import com.nuvio.tv.data.local.PlayerSettings
@@ -88,6 +91,9 @@ class StreamScreenViewModel @Inject constructor(
     private val addonRepository: AddonRepository,
     private val pluginManager: PluginManager,
     private val metaRepository: MetaRepository,
+    private val tmdbMetadataService: TmdbMetadataService,
+    private val tmdbService: TmdbService,
+    private val tmdbSettingsDataStore: TmdbSettingsDataStore,
     private val playerSettingsDataStore: PlayerSettingsDataStore,
     private val streamLinkCacheDataStore: StreamLinkCacheDataStore,
     private val streamBadgePresentation: StreamBadgePresentation,
@@ -1294,13 +1300,43 @@ class StreamScreenViewModel @Inject constructor(
 
             val meta = result.data
             playbackMetaVideos = meta.videos
-            val platformCandidates = meta.networks
-                .mapNotNull { it.name.trim().takeIf(String::isNotBlank) }
-                .distinct()
+            // Add-on Meta DTOs do not carry TMDB network data. Resolve the TMDB
+            // enrichment directly when network enrichment is enabled.
+            val tmdbSettings = tmdbSettingsDataStore.settings.first()
+            val platformCandidates = if (tmdbSettings.enabled && tmdbSettings.useNetworks) {
+                val explicitTmdbId = metaId
+                    .takeIf { it.startsWith("tmdb:", ignoreCase = true) }
+                    ?.substringAfter(':')
+                    ?.substringBefore(':')
+                    ?.toIntOrNull()
+                val tmdbId = explicitTmdbId ?: metaId
+                    .takeIf { it.startsWith("tt", ignoreCase = true) }
+                    ?.let { tmdbService.imdbToTmdb(it, contentType) }
+                if (tmdbId == null) {
+                    emptyList()
+                } else {
+                    runCatching {
+                        tmdbMetadataService.fetchEnrichment(
+                            tmdbId = tmdbId.toString(),
+                            contentType = com.nuvio.tv.domain.model.ContentType.fromString(contentType),
+                            language = tmdbSettings.language
+                        )?.networks.orEmpty()
+                            .mapNotNull { it.name.trim().takeIf(String::isNotBlank) }
+                            .distinct()
+                    }.getOrElse { error ->
+                        Log.w(TAG, "Unable to load TMDB networks for platform badges: ${error.message}")
+                        emptyList()
+                    }
+                }
+            } else {
+                emptyList()
+            }
             if (platformCandidates != playbackMetaBadgeCandidates) {
                 playbackMetaBadgeCandidates = platformCandidates
                 // Streams may have been matched before metadata arrived. Re-run badge
                 // presentation so network-based platform filters can be applied too.
+                streamBadgePresentationJob?.cancel()
+                streamBadgePresentationJob = null
                 badgedAddonNames = emptySet()
                 scheduleStreamBadgePresentation(_uiState.value.addonStreams)
             }
